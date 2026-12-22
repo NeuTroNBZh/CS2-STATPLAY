@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file.
 
-## [Unreleased]
+## [1.2.0] - 2026-12-22
 
 ### Fixed
 - One map session per map played and per server: rounds are no longer overwritten when a map is played again, and servers sharing a database are no longer mixed. `map_sessions.ended_at_utc` is now filled.
