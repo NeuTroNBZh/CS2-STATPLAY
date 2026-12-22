@@ -24,7 +24,7 @@ public sealed class StatsCaptureService
         _maxBufferedEvents = sync?.MaxBufferedEvents ?? 5000;
     }
 
-    private static string? TryGetMapNameSafely()
+    internal static string? TryGetMapNameSafely()
     {
         try { return Server.MapName; }
         catch { return null; }
@@ -56,8 +56,11 @@ public sealed class StatsCaptureService
 
     public void OnMapStart(string mapName)
     {
+        var now = DateTime.UtcNow;
         lock (_gate)
         {
+            // Never dropped, even with a full buffer: every later event is attached to this map.
+            _buffer.MapStarted.Add(new MapStarted(mapName, now));
             _currentMap = mapName;
             _roundNumber = 0;
             _roundStartedAt = null;
@@ -283,6 +286,7 @@ public sealed class StatsCaptureService
         lock (_gate)
         {
             var drained = new StatsBatch();
+            drained.MapStarted.AddRange(_buffer.MapStarted);
             drained.SessionOpened.AddRange(_buffer.SessionOpened);
             drained.SessionClosed.AddRange(_buffer.SessionClosed);
             drained.RoundStarted.AddRange(_buffer.RoundStarted);
@@ -292,6 +296,7 @@ public sealed class StatsCaptureService
             drained.PresenceSnapshots.AddRange(_buffer.PresenceSnapshots);
             drained.HostageEvents.AddRange(_buffer.HostageEvents);
 
+            _buffer.MapStarted.Clear();
             _buffer.SessionOpened.Clear();
             _buffer.SessionClosed.Clear();
             _buffer.RoundStarted.Clear();

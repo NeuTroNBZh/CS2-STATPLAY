@@ -74,6 +74,10 @@ public sealed class CS2StatsPlugin : BasePlugin, IPluginConfig<PluginConfig>
 
         RegisterListener<Listeners.OnMapStart>(OnMapStart);
 
+        // Loaded while a map is running: rounds are counted from 1 again, so they need their own map session.
+        if (StatsCaptureService.TryGetMapNameSafely() is { Length: > 0 } runningMap)
+            _capture.OnMapStart(runningMap);
+
         RegisterEventHandler<EventRoundStart>((@event, _) =>
         {
             _capture.OnRoundStart(@event);

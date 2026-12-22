@@ -53,14 +53,15 @@ public sealed class MySqlStatsWriter : IStatsWriter
                 ? await EnsureServerIdAsync(connection, tx, _serverName, cancellationToken).ConfigureAwait(false)
                 : null;
 
+            await WriteMapStartsAsync(connection, tx, batch.MapStarted, serverId, cancellationToken).ConfigureAwait(false);
             await WriteSessionsOpenedAsync(connection, tx, batch.SessionOpened, playerCache, mapCache, serverId, cancellationToken).ConfigureAwait(false);
-            await WriteSessionsClosedAsync(connection, tx, batch.SessionClosed, playerCache, cancellationToken).ConfigureAwait(false);
+            await WriteSessionsClosedAsync(connection, tx, batch.SessionClosed, playerCache, serverId, cancellationToken).ConfigureAwait(false);
             await WriteRoundsStartedAsync(connection, tx, batch.RoundStarted, mapCache, serverId, cancellationToken).ConfigureAwait(false);
-            await WriteRoundsEndedAsync(connection, tx, batch.RoundEnded, mapCache, cancellationToken).ConfigureAwait(false);
-            await WritePlayerDeathsAsync(connection, tx, batch.PlayerDeaths, playerCache, cancellationToken).ConfigureAwait(false);
-            await WritePlayerActionsAsync(connection, tx, batch.PlayerActions, playerCache, roundCache, cancellationToken).ConfigureAwait(false);
-            await WritePresenceSnapshotsAsync(connection, tx, batch.PresenceSnapshots, playerCache, cancellationToken).ConfigureAwait(false);
-            await WriteHostageEventsAsync(connection, tx, batch.HostageEvents, playerCache, roundCache, cancellationToken).ConfigureAwait(false);
+            await WriteRoundsEndedAsync(connection, tx, batch.RoundEnded, mapCache, serverId, cancellationToken).ConfigureAwait(false);
+            await WritePlayerDeathsAsync(connection, tx, batch.PlayerDeaths, playerCache, serverId, cancellationToken).ConfigureAwait(false);
+            await WritePlayerActionsAsync(connection, tx, batch.PlayerActions, playerCache, roundCache, serverId, cancellationToken).ConfigureAwait(false);
+            await WritePresenceSnapshotsAsync(connection, tx, batch.PresenceSnapshots, playerCache, serverId, cancellationToken).ConfigureAwait(false);
+            await WriteHostageEventsAsync(connection, tx, batch.HostageEvents, playerCache, roundCache, serverId, cancellationToken).ConfigureAwait(false);
 
             await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -126,6 +127,7 @@ INSERT INTO player_sessions (
         MySqlConnection connection, MySqlTransaction tx,
         List<PlayerSessionClosed> sessions,
         Dictionary<ulong, ulong> playerCache,
+        ulong? serverId,
         CancellationToken cancellationToken)
     {
         foreach (var closed in sessions)
@@ -152,7 +154,7 @@ LIMIT 1", connection, tx);
             var affected = await updateCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             if (affected > 0) continue;
 
-            var mapSessionId = await EnsureOpenMapSessionIdAsync(connection, tx, string.Empty, closed.DisconnectedAtUtc, null, cancellationToken).ConfigureAwait(false);
+            var mapSessionId = await EnsureOpenMapSessionIdAsync(connection, tx, string.Empty, closed.DisconnectedAtUtc, serverId, cancellationToken).ConfigureAwait(false);
 
             await using var insertCmd = new MySqlCommand(@"
 INSERT INTO player_sessions (
@@ -211,11 +213,12 @@ ON DUPLICATE KEY UPDATE
         MySqlConnection connection, MySqlTransaction tx,
         List<RoundEnded> rounds,
         Dictionary<string, ulong> mapCache,
+        ulong? serverId,
         CancellationToken cancellationToken)
     {
         foreach (var round in rounds)
         {
-            var mapSessionId = await EnsureOpenMapSessionIdAsync(connection, tx, round.MapName, round.EndedAtUtc, null, cancellationToken).ConfigureAwait(false);
+            var mapSessionId = await EnsureOpenMapSessionIdAsync(connection, tx, round.MapName, round.EndedAtUtc, serverId, cancellationToken).ConfigureAwait(false);
             mapCache[round.MapName] = mapSessionId;
 
             await using var cmd = new MySqlCommand(@"
@@ -271,11 +274,12 @@ INSERT INTO rounds (
         MySqlConnection connection, MySqlTransaction tx,
         List<PlayerDeathEvent> deaths,
         Dictionary<ulong, ulong> playerCache,
+        ulong? serverId,
         CancellationToken cancellationToken)
     {
         foreach (var death in deaths)
         {
-            var mapSessionId = await EnsureOpenMapSessionIdAsync(connection, tx, death.MapName, death.OccurredAtUtc, null, cancellationToken).ConfigureAwait(false);
+            var mapSessionId = await EnsureOpenMapSessionIdAsync(connection, tx, death.MapName, death.OccurredAtUtc, serverId, cancellationToken).ConfigureAwait(false);
             var attackerId = await EnsureOptionalPlayerIdAsync(connection, tx, death.AttackerSteamId64, death.OccurredAtUtc, playerCache, cancellationToken).ConfigureAwait(false);
             var victimId = await EnsureOptionalPlayerIdAsync(connection, tx, death.VictimSteamId64, death.OccurredAtUtc, playerCache, cancellationToken).ConfigureAwait(false);
             var assisterId = await EnsureOptionalPlayerIdAsync(connection, tx, death.AssisterSteamId64, death.OccurredAtUtc, playerCache, cancellationToken).ConfigureAwait(false);
@@ -318,11 +322,12 @@ INSERT INTO kill_events (
         List<PlayerActionEvent> actions,
         Dictionary<ulong, ulong> playerCache,
         Dictionary<(ulong MapSessionId, int RoundNumber), ulong> roundCache,
+        ulong? serverId,
         CancellationToken cancellationToken)
     {
         foreach (var action in actions)
         {
-            var mapSessionId = await EnsureOpenMapSessionIdAsync(connection, tx, action.MapName, action.OccurredAtUtc, null, cancellationToken).ConfigureAwait(false);
+            var mapSessionId = await EnsureOpenMapSessionIdAsync(connection, tx, action.MapName, action.OccurredAtUtc, serverId, cancellationToken).ConfigureAwait(false);
             var playerId = await EnsurePlayerIdAsync(connection, tx, action.SteamId64, action.OccurredAtUtc, playerCache, cancellationToken).ConfigureAwait(false);
 
             ulong? roundId = null;
@@ -351,11 +356,12 @@ INSERT INTO player_action_events (
         MySqlConnection connection, MySqlTransaction tx,
         List<PresenceSnapshot> snapshots,
         Dictionary<ulong, ulong> playerCache,
+        ulong? serverId,
         CancellationToken cancellationToken)
     {
         foreach (var snapshot in snapshots)
         {
-            var mapSessionId = await EnsureOpenMapSessionIdAsync(connection, tx, snapshot.MapName, snapshot.CapturedAtUtc, null, cancellationToken).ConfigureAwait(false);
+            var mapSessionId = await EnsureOpenMapSessionIdAsync(connection, tx, snapshot.MapName, snapshot.CapturedAtUtc, serverId, cancellationToken).ConfigureAwait(false);
 
             ulong snapshotId;
             await using (var insertSnapshot = new MySqlCommand(@"
@@ -399,11 +405,12 @@ INSERT INTO presence_snapshot_players (
         List<HostageEvent> events,
         Dictionary<ulong, ulong> playerCache,
         Dictionary<(ulong MapSessionId, int RoundNumber), ulong> roundCache,
+        ulong? serverId,
         CancellationToken cancellationToken)
     {
         foreach (var he in events)
         {
-            var mapSessionId = await EnsureOpenMapSessionIdAsync(connection, tx, he.MapName, he.OccurredAtUtc, null, cancellationToken).ConfigureAwait(false);
+            var mapSessionId = await EnsureOpenMapSessionIdAsync(connection, tx, he.MapName, he.OccurredAtUtc, serverId, cancellationToken).ConfigureAwait(false);
             var playerId = await EnsureOptionalPlayerIdAsync(connection, tx, he.PlayerSteamId64, he.OccurredAtUtc, playerCache, cancellationToken).ConfigureAwait(false);
 
             ulong? roundId = null;
@@ -508,32 +515,63 @@ ON DUPLICATE KEY UPDATE last_seen_utc = VALUES(last_seen_utc), updated_at_utc = 
         ulong? serverId,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(mapName))
-        {
-            await using var anyOpen = new MySqlCommand(@"
+        // The session the event belongs to: the last one started before it, still open or closed after it. A batch written
+        // after a map change also holds events of the previous map.
+        var anyMap = string.IsNullOrWhiteSpace(mapName);
+        await using (var find = new MySqlCommand($@"
 SELECT map_session_id FROM map_sessions
-WHERE ended_at_utc IS NULL
-ORDER BY started_at_utc DESC
-LIMIT 1", connection, tx);
-
-            var openId = await anyOpen.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
-            if (openId is not null) return Convert.ToUInt64(openId);
-
-            mapName = "unknown";
-        }
-
-        await using (var findOpen = new MySqlCommand(@"
-SELECT map_session_id FROM map_sessions
-WHERE map_name = @map_name
-  AND ended_at_utc IS NULL
-ORDER BY started_at_utc DESC
+WHERE server_id <=> @server_id
+  {(anyMap ? "" : "AND map_name = @map_name")}
+  AND started_at_utc <= @at_utc
+  AND (ended_at_utc IS NULL OR updated_at_utc >= @at_utc)
+ORDER BY started_at_utc DESC, map_session_id DESC
 LIMIT 1", connection, tx))
         {
-            findOpen.Parameters.AddWithValue("@map_name", mapName);
-            var existing = await findOpen.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            find.Parameters.AddWithValue("@server_id", serverId);
+            find.Parameters.AddWithValue("@map_name", mapName);
+            find.Parameters.AddWithValue("@at_utc", atUtc);
+            var existing = await find.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
             if (existing is not null) return Convert.ToUInt64(existing);
         }
 
+        return await InsertMapSessionAsync(connection, tx, anyMap ? "unknown" : mapName!, atUtc, serverId, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task WriteMapStartsAsync(
+        MySqlConnection connection, MySqlTransaction tx,
+        List<MapStarted> maps,
+        ulong? serverId,
+        CancellationToken cancellationToken)
+    {
+        foreach (var map in maps)
+        {
+            // Ended with its last round: the server may have been stopped long before this map started.
+            // updated_at_utc keeps the closing time, used to attach the late events of that session.
+            await using (var close = new MySqlCommand(@"
+UPDATE map_sessions
+SET ended_at_utc = COALESCE(
+        (SELECT MAX(COALESCE(r.ended_at_utc, r.started_at_utc)) FROM rounds r WHERE r.map_session_id = map_sessions.map_session_id),
+        started_at_utc),
+    updated_at_utc = @at_utc
+WHERE server_id <=> @server_id
+  AND ended_at_utc IS NULL
+  AND started_at_utc <= @at_utc", connection, tx))
+            {
+                close.Parameters.AddWithValue("@server_id", serverId);
+                close.Parameters.AddWithValue("@at_utc", map.StartedAtUtc);
+                await close.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            await InsertMapSessionAsync(connection, tx, map.MapName, map.StartedAtUtc, serverId, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<ulong> InsertMapSessionAsync(
+        MySqlConnection connection, MySqlTransaction tx,
+        string mapName, DateTime atUtc,
+        ulong? serverId,
+        CancellationToken cancellationToken)
+    {
         await using var insert = new MySqlCommand(@"
 INSERT INTO map_sessions (
     server_id, map_name, started_at_utc, server_current_time_start, created_at_utc, updated_at_utc

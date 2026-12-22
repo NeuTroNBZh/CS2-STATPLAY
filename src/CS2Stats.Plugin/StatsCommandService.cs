@@ -114,7 +114,7 @@ public sealed class StatsCommandService
             cmd.CommandText = @"
                 SELECT
                     (SELECT COUNT(*) + 1 FROM player_lifetime_stats
-                     WHERE kills > pls.kills) AS rank,
+                     WHERE kills > pls.kills) AS player_rank,
                     (SELECT COUNT(*) FROM player_lifetime_stats) AS total,
                     pls.kills
                 FROM player_lifetime_stats pls
