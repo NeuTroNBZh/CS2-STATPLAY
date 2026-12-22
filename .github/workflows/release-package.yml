@@ -13,7 +13,7 @@ jobs:
 
     env:
       PACKAGE_ID: CS2-STATPLAY
-      PACKAGE_VERSION: 1.1.2
+      PACKAGE_VERSION: 1.2.0
       RUNTIME_ID: linux-x64
 
     steps:
