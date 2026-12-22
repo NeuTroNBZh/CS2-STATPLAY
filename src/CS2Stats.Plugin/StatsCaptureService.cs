@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using CS2Stats.Contracts;
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
+using CounterStrikeSharp.API.Modules.Utils;
 
 namespace CS2Stats.Plugin;
 
@@ -16,6 +17,7 @@ public sealed class StatsCaptureService
     private string _currentMap;
     private int _roundNumber;
     private DateTime? _roundStartedAt;
+    private readonly RoundDamageTracker _damage = new(); // game thread only
 
     public StatsCaptureService(string? initialMapName = null, StatsModulesSettings? modules = null, SyncSettings? sync = null)
     {
@@ -69,6 +71,7 @@ public sealed class StatsCaptureService
 
     public void OnRoundStart(EventRoundStart @event)
     {
+        _damage.Reset();
         var now = DateTime.UtcNow;
         lock (_gate)
         {
@@ -106,6 +109,34 @@ public sealed class StatsCaptureService
                 roundTimeSeconds,
                 (int)@event.Winner
             ));
+        }
+        CaptureRoundDamage(now);
+    }
+
+    public void OnPlayerHurt(EventPlayerHurt @event)
+    {
+        if (!_modules.KdaEnabled || @event.Userid is not { IsValid: true } victim) return;
+        var attacker = @event.Attacker is { IsValid: true } a && a.TeamNum != victim.TeamNum ? TryGetSteamId64(a) : null;
+        _damage.Hurt(attacker, victim.Slot, @event.DmgHealth, @event.Health);
+    }
+
+    // One event per player on a team, 0 included: the average of these values is the ADR.
+    private void CaptureRoundDamage(DateTime now)
+    {
+        if (!_modules.KdaEnabled) return;
+        var players = Utilities.GetPlayers()
+            .Where(p => p.TeamNum is (byte)CsTeam.Terrorist or (byte)CsTeam.CounterTerrorist)
+            .Select(TryGetSteamId64)
+            .OfType<ulong>()
+            .ToList();
+        lock (_gate)
+        {
+            foreach (var steamId in players)
+            {
+                if (IsBufferFull()) return;
+                _buffer.PlayerActions.Add(new PlayerActionEvent(
+                    steamId, now, _currentMap, "round_damage", _damage.DealtBy(steamId).ToString(), _roundNumber > 0 ? _roundNumber : null));
+            }
         }
     }
 

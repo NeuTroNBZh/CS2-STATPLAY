@@ -99,6 +99,12 @@ public sealed class CS2StatsPlugin : BasePlugin, IPluginConfig<PluginConfig>
             return HookResult.Continue;
         });
 
+        RegisterEventHandler<EventPlayerHurt>((@event, _) =>
+        {
+            _capture.OnPlayerHurt(@event);
+            return HookResult.Continue;
+        });
+
         RegisterEventHandler<EventWeaponFire>((@event, _) =>
         {
             _capture.OnWeaponFire(@event);
