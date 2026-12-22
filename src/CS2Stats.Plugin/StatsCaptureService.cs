@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using CS2Stats.Contracts;
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
+using CounterStrikeSharp.API.Modules.Utils;
 
 namespace CS2Stats.Plugin;
 
@@ -16,6 +17,7 @@ public sealed class StatsCaptureService
     private string _currentMap;
     private int _roundNumber;
     private DateTime? _roundStartedAt;
+    private readonly RoundDamageTracker _damage = new(); // game thread only
 
     public StatsCaptureService(string? initialMapName = null, StatsModulesSettings? modules = null, SyncSettings? sync = null)
     {
@@ -24,7 +26,7 @@ public sealed class StatsCaptureService
         _maxBufferedEvents = sync?.MaxBufferedEvents ?? 5000;
     }
 
-    private static string? TryGetMapNameSafely()
+    internal static string? TryGetMapNameSafely()
     {
         try { return Server.MapName; }
         catch { return null; }
@@ -56,8 +58,11 @@ public sealed class StatsCaptureService
 
     public void OnMapStart(string mapName)
     {
+        var now = DateTime.UtcNow;
         lock (_gate)
         {
+            // Never dropped, even with a full buffer: every later event is attached to this map.
+            _buffer.MapStarted.Add(new MapStarted(mapName, now));
             _currentMap = mapName;
             _roundNumber = 0;
             _roundStartedAt = null;
@@ -66,6 +71,7 @@ public sealed class StatsCaptureService
 
     public void OnRoundStart(EventRoundStart @event)
     {
+        _damage.Reset();
         var now = DateTime.UtcNow;
         lock (_gate)
         {
@@ -103,6 +109,34 @@ public sealed class StatsCaptureService
                 roundTimeSeconds,
                 (int)@event.Winner
             ));
+        }
+        CaptureRoundDamage(now);
+    }
+
+    public void OnPlayerHurt(EventPlayerHurt @event)
+    {
+        if (!_modules.KdaEnabled || @event.Userid is not { IsValid: true } victim) return;
+        var attacker = @event.Attacker is { IsValid: true } a && a.TeamNum != victim.TeamNum ? TryGetSteamId64(a) : null;
+        _damage.Hurt(attacker, victim.Slot, @event.DmgHealth, @event.Health);
+    }
+
+    // One event per player on a team, 0 included: the average of these values is the ADR.
+    private void CaptureRoundDamage(DateTime now)
+    {
+        if (!_modules.KdaEnabled) return;
+        var players = Utilities.GetPlayers()
+            .Where(p => p.TeamNum is (byte)CsTeam.Terrorist or (byte)CsTeam.CounterTerrorist)
+            .Select(TryGetSteamId64)
+            .OfType<ulong>()
+            .ToList();
+        lock (_gate)
+        {
+            foreach (var steamId in players)
+            {
+                if (IsBufferFull()) return;
+                _buffer.PlayerActions.Add(new PlayerActionEvent(
+                    steamId, now, _currentMap, "round_damage", _damage.DealtBy(steamId).ToString(), _roundNumber > 0 ? _roundNumber : null));
+            }
         }
     }
 
@@ -283,6 +317,7 @@ public sealed class StatsCaptureService
         lock (_gate)
         {
             var drained = new StatsBatch();
+            drained.MapStarted.AddRange(_buffer.MapStarted);
             drained.SessionOpened.AddRange(_buffer.SessionOpened);
             drained.SessionClosed.AddRange(_buffer.SessionClosed);
             drained.RoundStarted.AddRange(_buffer.RoundStarted);
@@ -292,6 +327,7 @@ public sealed class StatsCaptureService
             drained.PresenceSnapshots.AddRange(_buffer.PresenceSnapshots);
             drained.HostageEvents.AddRange(_buffer.HostageEvents);
 
+            _buffer.MapStarted.Clear();
             _buffer.SessionOpened.Clear();
             _buffer.SessionClosed.Clear();
             _buffer.RoundStarted.Clear();
@@ -302,6 +338,23 @@ public sealed class StatsCaptureService
             _buffer.HostageEvents.Clear();
 
             return drained;
+        }
+    }
+
+    // Puts back, before the newer events, a batch that could not be saved.
+    public void Requeue(StatsBatch batch)
+    {
+        lock (_gate)
+        {
+            _buffer.MapStarted.InsertRange(0, batch.MapStarted);
+            _buffer.SessionOpened.InsertRange(0, batch.SessionOpened);
+            _buffer.SessionClosed.InsertRange(0, batch.SessionClosed);
+            _buffer.RoundStarted.InsertRange(0, batch.RoundStarted);
+            _buffer.RoundEnded.InsertRange(0, batch.RoundEnded);
+            _buffer.PlayerDeaths.InsertRange(0, batch.PlayerDeaths);
+            _buffer.PlayerActions.InsertRange(0, batch.PlayerActions);
+            _buffer.PresenceSnapshots.InsertRange(0, batch.PresenceSnapshots);
+            _buffer.HostageEvents.InsertRange(0, batch.HostageEvents);
         }
     }
 

@@ -40,10 +40,10 @@ public sealed class StatsCommandService
                        pls.headshots, pls.mvps, pls.rounds_played,
                        pls.total_playtime_seconds,
                        COALESCE(
-                           (SELECT SUM(ke.dmg_health) FROM kill_events ke
-                            WHERE ke.attacker_player_id = pls.player_id),
+                           (SELECT AVG(CAST(pae.action_value AS DECIMAL(10, 2))) FROM player_action_events pae
+                            WHERE pae.player_id = pls.player_id AND pae.action_type = 'round_damage'),
                            0
-                       ) AS total_dmg
+                       ) AS adr
                 FROM player_lifetime_stats pls
                 JOIN players p ON p.player_id = pls.player_id
                 WHERE p.steam_id64 = @steam_id64";
@@ -68,11 +68,10 @@ public sealed class StatsCommandService
             var mvps = reader.GetInt64(5);
             var rounds = reader.GetInt64(6);
             var playtimeSeconds = reader.GetInt64(7);
-            var totalDmg = reader.GetInt64(8);
+            var adr = reader.GetDecimal(8);
 
             var kd = deaths > 0 ? (double)kills / deaths : (double)kills;
             var hsPercent = kills > 0 ? (double)headshots / kills * 100.0 : 0.0;
-            var adr = rounds > 0 ? (double)totalDmg / rounds : 0.0;
             var hours = playtimeSeconds / 3600;
             var minutes = (playtimeSeconds % 3600) / 60;
 
@@ -114,7 +113,7 @@ public sealed class StatsCommandService
             cmd.CommandText = @"
                 SELECT
                     (SELECT COUNT(*) + 1 FROM player_lifetime_stats
-                     WHERE kills > pls.kills) AS rank,
+                     WHERE kills > pls.kills) AS player_rank,
                     (SELECT COUNT(*) FROM player_lifetime_stats) AS total,
                     pls.kills
                 FROM player_lifetime_stats pls

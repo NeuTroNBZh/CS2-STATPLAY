@@ -25,6 +25,11 @@ public sealed record PlayerSessionClosed(
     double? ServerCurrentTimeSeconds
 );
 
+public sealed record MapStarted(
+    string MapName,
+    DateTime StartedAtUtc
+);
+
 public sealed record RoundStarted(
     string MapName,
     int RoundNumber,
@@ -91,6 +96,7 @@ public sealed record HostageEvent(
 
 public sealed class StatsBatch
 {
+    public List<MapStarted> MapStarted { get; } = [];
     public List<PlayerSessionOpened> SessionOpened { get; } = [];
     public List<PlayerSessionClosed> SessionClosed { get; } = [];
     public List<RoundStarted> RoundStarted { get; } = [];
@@ -101,6 +107,7 @@ public sealed class StatsBatch
     public List<HostageEvent> HostageEvents { get; } = [];
 
     public bool IsEmpty =>
+        MapStarted.Count == 0 &&
         SessionOpened.Count == 0 &&
         SessionClosed.Count == 0 &&
         RoundStarted.Count == 0 &&

@@ -12,10 +12,10 @@ namespace CS2Stats.Plugin;
 [MinimumApiVersion(80)]
 public sealed class CS2StatsPlugin : BasePlugin, IPluginConfig<PluginConfig>
 {
-    private readonly SemaphoreSlim _flushGate = new(1, 1);
+    private static readonly TimeSpan UnloadTimeout = TimeSpan.FromSeconds(5);
 
     private StatsCaptureService _capture = null!;
-    private volatile IStatsWriter _writer = null!;
+    private StatsFlusher _flusher = null!;
     private AggregationService? _aggregationService;
     private StatsCommandService? _statsCommands;
     private MilestoneWebhookService? _milestoneWebhook;
@@ -23,12 +23,8 @@ public sealed class CS2StatsPlugin : BasePlugin, IPluginConfig<PluginConfig>
     private int _presenceIntervalSeconds = 10;
     private volatile bool _writerDisabledDueToDbAuth;
 
-    private DateTime _reconnectAfter = DateTime.MinValue;
-    private int _reconnectDelaySeconds = 5;
-    private bool _pendingReconnect;
-
     public override string ModuleName => "CS2 Stats";
-    public override string ModuleVersion => "1.1.2";
+    public override string ModuleVersion => typeof(CS2StatsPlugin).Assembly.GetName().Version?.ToString(3) ?? "unknown";
     public override string ModuleAuthor => "NeuTroNBZh";
     public override string ModuleDescription => "Capture and persist CS2 server/player stats.";
 
@@ -53,7 +49,6 @@ public sealed class CS2StatsPlugin : BasePlugin, IPluginConfig<PluginConfig>
         if (MySqlConfigGuard.IsPackagedPlaceholder(Config.MySql))
         {
             _writerDisabledDueToDbAuth = true;
-            _writer = new NoOpStatsWriter(Logger);
 
             Logger.LogError(
                 "[CS2Stats] Packaged placeholder MySQL config is still active. Edit addons/counterstrikesharp/configs/plugins/CS2Stats/CS2Stats.json with real credentials, then restart the plugin/server. " +
@@ -63,16 +58,16 @@ public sealed class CS2StatsPlugin : BasePlugin, IPluginConfig<PluginConfig>
                 Config.MySql.Database,
                 Config.MySql.Username);
         }
-        else
-        {
-            // Start as NoOp — upgraded to MySqlStatsWriter after DB init completes
-            _writer = new NoOpStatsWriter(Logger);
-            _ = InitializeAndEnableWriterAsync();
-        }
 
         _capture = new StatsCaptureService(null, Config.Modules, Config.Sync);
+        _milestoneWebhook = new MilestoneWebhookService(Config.Webhook, Config.Server.Name, Logger);
+        _flusher = new StatsFlusher(_capture, ConnectAsync, Logger);
 
         RegisterListener<Listeners.OnMapStart>(OnMapStart);
+
+        // Loaded while a map is running: rounds are counted from 1 again, so they need their own map session.
+        if (StatsCaptureService.TryGetMapNameSafely() is { Length: > 0 } runningMap)
+            _capture.OnMapStart(runningMap);
 
         RegisterEventHandler<EventRoundStart>((@event, _) =>
         {
@@ -101,6 +96,12 @@ public sealed class CS2StatsPlugin : BasePlugin, IPluginConfig<PluginConfig>
         RegisterEventHandler<EventPlayerDeath>((@event, _) =>
         {
             _capture.OnPlayerDeath(@event);
+            return HookResult.Continue;
+        });
+
+        RegisterEventHandler<EventPlayerHurt>((@event, _) =>
+        {
+            _capture.OnPlayerHurt(@event);
             return HookResult.Continue;
         });
 
@@ -168,7 +169,9 @@ public sealed class CS2StatsPlugin : BasePlugin, IPluginConfig<PluginConfig>
         AddCommand("css_rank", "Affiche ton classement", OnRankCommand);
         AddCommand("css_top", "Affiche le top 5", OnTopCommand);
 
-        AddTimer(_flushIntervalSeconds, () => _ = FlushAsync(), TimerFlags.REPEAT);
+        // Off the game thread. The first flush connects to the database.
+        _ = Task.Run(FlushAsync);
+        AddTimer(_flushIntervalSeconds, () => _ = Task.Run(FlushAsync), TimerFlags.REPEAT);
         AddTimer(_presenceIntervalSeconds, () => _capture.CapturePresenceSnapshot(), TimerFlags.REPEAT);
 
         Logger.LogInformation("CS2Stats plugin loaded with flush interval={Flush}s presence interval={Presence}s",
@@ -178,7 +181,9 @@ public sealed class CS2StatsPlugin : BasePlugin, IPluginConfig<PluginConfig>
 
     public override void Unload(bool hotReload)
     {
-        _ = FlushAsync();
+        if (_writerDisabledDueToDbAuth) return;
+        if (!Task.Run(_flusher.FlushLastAsync).Wait(UnloadTimeout))
+            Logger.LogWarning("[CS2Stats] Last events not saved: the database did not answer before the plugin stopped.");
     }
 
     private void OnMapStart(string mapName)
@@ -236,81 +241,34 @@ public sealed class CS2StatsPlugin : BasePlugin, IPluginConfig<PluginConfig>
 
     private async Task FlushAsync()
     {
-        if (_writerDisabledDueToDbAuth) return;
-
-        if (!await _flushGate.WaitAsync(0).ConfigureAwait(false)) return;
-
         try
         {
-            if (_pendingReconnect && DateTime.UtcNow >= _reconnectAfter)
-            {
-                Logger.LogInformation("[CS2Stats] Attempting MySQL reconnect after backoff...");
-                await InitializeAndEnableWriterAsync().ConfigureAwait(false);
-                if (!_pendingReconnect)
-                    Logger.LogInformation("[CS2Stats] MySQL reconnect successful.");
-            }
-
-            var batch = _capture.DrainBatch();
-            if (batch.IsEmpty) return;
-
-            await _writer.WriteBatchAsync(batch, CancellationToken.None).ConfigureAwait(false);
-
-            if (_pendingReconnect)
-            {
-                _pendingReconnect = false;
-                _reconnectDelaySeconds = 5;
-            }
+            if (_writerDisabledDueToDbAuth) return;
+            var saved = await _flusher.FlushAsync().ConfigureAwait(false);
+            if (saved is null) return;
 
             if (_milestoneWebhook != null)
-                _ = _milestoneWebhook.ProcessBatchAsync(batch, CancellationToken.None);
+                await _milestoneWebhook.ProcessBatchAsync(saved, CancellationToken.None).ConfigureAwait(false);
 
             if (_aggregationService != null)
-                _ = _aggregationService.RefreshAllStatsAsync(CancellationToken.None);
-        }
-        catch (MySqlException ex) when (ex.Number == 1045)
-        {
-            _writerDisabledDueToDbAuth = true;
-            _writer = new NoOpStatsWriter(Logger);
-
-            Logger.LogError(ex,
-                "[CS2Stats] MySQL authentication failed during flush. Disabling MySQL writer for this runtime to avoid repeated errors. " +
-                "Update config credentials and restart plugin/server. Target={Host}:{Port}/{Database} user={User}",
-                Config.MySql.Host,
-                Config.MySql.Port,
-                Config.MySql.Database,
-                Config.MySql.Username);
+                await _aggregationService.RefreshAllStatsAsync(CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            _pendingReconnect = true;
-            _reconnectAfter = DateTime.UtcNow.AddSeconds(_reconnectDelaySeconds);
-            _writer = new NoOpStatsWriter(Logger);
-
-            Logger.LogError(ex,
-                "[CS2Stats] Error during flush. Will retry reconnect in {Delay}s.",
-                _reconnectDelaySeconds);
-
-            _reconnectDelaySeconds = Math.Min(_reconnectDelaySeconds * 2, 120);
-        }
-        finally
-        {
-            _flushGate.Release();
+            Logger.LogError(ex, "[CS2Stats] Error after a flush.");
         }
     }
 
-    private async Task InitializeAndEnableWriterAsync()
+    // Null when the credentials are refused: the writer stays disabled until the config is fixed.
+    private async Task<IStatsWriter?> ConnectAsync()
     {
         await InitializeDatabaseAsync().ConfigureAwait(false);
-        if (!_writerDisabledDueToDbAuth)
-        {
-            _writer = BuildWriter();
-            var cs = BuildConnectionString(includeDatabase: true);
-            _aggregationService = new AggregationService(cs, Logger);
-            _statsCommands = new StatsCommandService(cs, Logger);
-            _milestoneWebhook = new MilestoneWebhookService(Config.Webhook, Config.Server.Name, Logger);
-            _pendingReconnect = false;
-            _reconnectDelaySeconds = 5;
-        }
+        if (_writerDisabledDueToDbAuth) return null;
+
+        var cs = BuildConnectionString(includeDatabase: true);
+        _aggregationService ??= new AggregationService(cs, Logger);
+        _statsCommands ??= new StatsCommandService(cs, Logger);
+        return BuildWriter();
     }
 
     private async Task InitializeDatabaseAsync()
@@ -336,7 +294,6 @@ public sealed class CS2StatsPlugin : BasePlugin, IPluginConfig<PluginConfig>
         catch (MySqlException ex) when (ex.Number == 1045)
         {
             _writerDisabledDueToDbAuth = true;
-            _writer = new NoOpStatsWriter(Logger);
 
             Logger.LogError(ex,
                 "[CS2Stats] MySQL authentication failed during database initialization. " +
