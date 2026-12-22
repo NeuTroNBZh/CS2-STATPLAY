@@ -310,6 +310,23 @@ public sealed class StatsCaptureService
         }
     }
 
+    // Puts back, before the newer events, a batch that could not be saved.
+    public void Requeue(StatsBatch batch)
+    {
+        lock (_gate)
+        {
+            _buffer.MapStarted.InsertRange(0, batch.MapStarted);
+            _buffer.SessionOpened.InsertRange(0, batch.SessionOpened);
+            _buffer.SessionClosed.InsertRange(0, batch.SessionClosed);
+            _buffer.RoundStarted.InsertRange(0, batch.RoundStarted);
+            _buffer.RoundEnded.InsertRange(0, batch.RoundEnded);
+            _buffer.PlayerDeaths.InsertRange(0, batch.PlayerDeaths);
+            _buffer.PlayerActions.InsertRange(0, batch.PlayerActions);
+            _buffer.PresenceSnapshots.InsertRange(0, batch.PresenceSnapshots);
+            _buffer.HostageEvents.InsertRange(0, batch.HostageEvents);
+        }
+    }
+
     private void AppendBombAction(string actionType, CCSPlayerController? player, int site)
     {
         if (!_modules.ObjectiveStatsEnabled) return;
