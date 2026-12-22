@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- One map session per map played and per server: rounds are no longer overwritten when a map is played again, and servers sharing a database are no longer mixed. `map_sessions.ended_at_utc` is now filled.
+- MySQL outage: events are kept in memory (up to `Sync.MaxBufferedEvents`) and saved when the database is back. The reconnection could be abandoned before.
+- `!rank` works on MySQL 8 (`rank` is a reserved word).
+- ADR counts all the damage dealt to enemies, not only the killing blow. It is computed from the rounds played since this version (`round_damage` rows in `player_action_events`).
+
+### Changed
+- MySqlConnector 2.6.2 (GHSA-473q-m89c-ghf8), CounterStrikeSharp.API pinned to 1.0.370.
+
 ## [1.1.2] - 2026-10-01
 
 ### Fixed
